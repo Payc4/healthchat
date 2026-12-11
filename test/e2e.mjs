@@ -67,10 +67,27 @@ try {
   await page.goto(BASE + '/profile'); assert.equal(new URL(page.url()).pathname, '/login')
   step('landing page; /app and /profile send logged-out visitors to /login')
 
-  // Sign-up after the 18+ buttons.
+  // The onboarding quiz after the 18+ buttons: picks[id] = option index (default: first option).
+  async function takeQuiz(p, picks = {}) {
+    await p.waitForSelector('#quiz:not([hidden])')
+    for (let n = 0; n < 40 && await p.isHidden('#signup'); n++) {
+      const eyebrow = await p.locator('#qzBody .qz-eyebrow').textContent().catch(() => '')
+      const q = (eyebrow.match(/Question (\d+)/) || [])[1]
+      if (!q) { await p.click('#qzNext'); await p.waitForTimeout(60); continue }
+      const opts = p.locator('#qzBody .qz-opt')
+      const multi = await p.locator('#qzBody .qz-opts.multi').count()
+      const want = picks[q] ?? [0]
+      for (const k of [].concat(want)) await opts.nth(k).click()
+      if (multi) await p.click('#qzNext')
+      await p.waitForFunction(prev => !document.querySelector('#qzBody .qz-eyebrow')?.textContent.endsWith(' ' + prev) || !document.querySelector('#signup').hidden, q)
+    }
+    await p.waitForSelector('#signup:not([hidden])')
+  }
+
+  // Sign-up after the 18+ buttons and the quiz.
   async function signUp(p, name, email, password = 'correct horse') {
     await p.click('[data-gate=adult]')
-    await p.waitForSelector('#signup:not([hidden])')
+    await takeQuiz(p)
     await p.fill('#suName', name); await p.fill('#suEmail', email); await p.fill('#suPass', password)
     await p.click('#signupForm button[type=submit]')
     await p.waitForSelector('#chat:not([hidden]) .msg.coach')
@@ -82,8 +99,26 @@ try {
   assert.match(await page.textContent('#gateText'), /adults only/)
   await page.screenshot({ path: join(SHOTS, '1-gate.png') })
   await page.click('[data-gate=adult]')
+  await page.waitForSelector('#quiz:not([hidden])')
+  assert.match(await page.textContent('#qzBody'), /Let's build your plan/)
+  await page.screenshot({ path: join(SHOTS, '1q-quiz-cover.png') })
+  await page.click('#qzNext')
+  await page.waitForSelector('#qzBody .qz-opt')
+  assert.equal(await page.textContent('#qzCount'), '1 / 16')
+  await page.screenshot({ path: join(SHOTS, '1q-quiz-question.png') })
+  await page.click('#qzBack') // back to the cover, then on through the quiz
+  // goal: Better sleep (2nd); using (Q9): Supplements + a wearable; the rest: first option
+  await takeQuiz(page, { 1: 1, 9: [0, 2] })
+  assert.match(await page.textContent('#signup'), /Your plan is ready/)
+  assert.match(await page.textContent('#suGoal'), /^sleep$/)
+  await page.click('#suBack'); await page.waitForSelector('#quiz:not([hidden])')
+  assert.equal(await page.textContent('#qzCount'), '16 / 16', 'back from the account form = last question, answers kept')
+  await page.locator('#qzBody .qz-opt').first().click()
   await page.waitForSelector('#signup:not([hidden])')
   assert.equal((await users()).length, 0, 'nothing stored before the account form')
+  // the server refuses an account without the quiz answers
+  const noQuiz = await page.evaluate(() => fetch('/api/signup', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'fetch' }, body: JSON.stringify({ adult: true, name: 'X', email: 'x@example.com', password: 'correct horse' }) }).then(r => r.status))
+  assert.equal(noQuiz, 400)
   await page.fill('#suName', 'Tomas'); await page.fill('#suEmail', 'not-an-email'); await page.fill('#suPass', 'short')
   await page.click('#signupForm button[type=submit]')
   await page.waitForSelector('#signupErr:not([hidden])')
@@ -91,8 +126,15 @@ try {
   await page.screenshot({ path: join(SHOTS, '1a-signup.png') })
   await page.click('#signupForm button[type=submit]')
   await page.waitForSelector('#chat:not([hidden]) .msg.coach')
-  assert.match(await page.textContent('#chat'), /Thanks, Tomas! What are you hoping to get out of working with me/)
+  assert.match(await page.textContent('#chat'), /Thanks, Tomas! I've read your answers, so we'll start with sleep\. Before I suggest anything/)
   assert.equal((await users()).length, 1)
+  const qp = (await userFile()).profile
+  assert.equal(qp.goals.primary, 'Better sleep'); assert.equal(qp.goals.category, 'general_wellness')
+  assert.equal(qp.onboarding_quiz.answers.length, 16)
+  assert.equal(qp.onboarding_quiz.answers.find(a => a.q.startsWith('Are you using')).a, 'Supplements, A wearable or tracker')
+  assert.equal(qp.activity.baseline, 'moderate'); assert.equal(qp.sleep.pattern, 'Great')
+  assert.equal(qp.meta.tracking_asked, true); assert.equal(qp.meta.supplements_asked, false, 'takes supplements: coach still asks which')
+  assert.equal(qp.meta.constraints_asked, false, 'health question still asked in chat')
   let acct = (await userFile()).account
   assert.equal(acct.email, 'tomas@example.com')
   assert.match(acct.password_hash, /^scrypt\$/)
@@ -100,7 +142,7 @@ try {
   // invite can't be reused
   const reuse = await fetch(link1, { redirect: 'manual' })
   assert.equal(reuse.status, 410)
-  step('age gate → account form → account created (hashed password), first question, invite single-use')
+  step('age gate → onboarding quiz (back/forward, answers kept) → "Your plan is ready" account form → answers in the profile, health question first, invite single-use')
 
   // ── first-time tip ──
   await page.waitForSelector('#tip:not([hidden])')

@@ -14,6 +14,7 @@ import * as store from './lib/store.js'
 import * as claude from './lib/claude.js'
 import * as coach from './lib/coach.js'
 import * as auth from './lib/auth.js'
+import * as quiz from './lib/quiz.js'
 
 const PORT = Number(process.env.PORT || 3000)
 const APP_NAME = process.env.APP_NAME || 'Health Coach'
@@ -150,7 +151,7 @@ async function handle(req, res) {
     return sendFile(res, 'profile.html')
   }
   if (path === '/admin') return sendFile(res, 'admin.html')
-  if (['/app.js', '/admin.js', '/login.js', '/profile.js', '/styles.css', '/favicon.svg', '/manifest.webmanifest'].includes(path)) return sendFile(res, path.slice(1))
+  if (['/app.js', '/quiz.js', '/admin.js', '/login.js', '/profile.js', '/styles.css', '/favicon.svg', '/manifest.webmanifest'].includes(path)) return sendFile(res, path.slice(1))
 
   if (!path.startsWith('/api/')) return send(res, 404, page('Page not found.'))
   if (req.method === 'POST' && !sameOrigin(req)) return send(res, 403, { error: 'Forbidden.' })
@@ -178,8 +179,8 @@ async function handle(req, res) {
       return send(res, 200, { state: 'declined' }, { 'set-cookie': cookie(req, 'hc_invite', '', 0) })
     }
     if (answer !== 'adult') return send(res, 400, { error: 'Please choose one of the buttons.' })
-    // Nothing is stored yet: the account is created on the next step.
-    return send(res, 200, { state: 'signup' })
+    // Nothing is stored yet: the quiz answers stay in the browser until the account is created.
+    return send(res, 200, { state: 'quiz', quiz: quiz.QUIZ, goalWord: quiz.GOAL_WORD })
   }
 
   // ── accounts ──
@@ -195,14 +196,16 @@ async function handle(req, res) {
     if (!auth.validEmail(email)) return send(res, 400, { error: 'Please enter a valid email address.' })
     const bad = auth.passwordProblem(body.password)
     if (bad) return send(res, 400, { error: bad })
+    const answers = quiz.cleanAnswers(body.quiz)
+    if (!answers) return send(res, 400, { error: 'Please answer the questions first (tap “Back to the questions”).' })
     const hash = await auth.hashPassword(body.password)
     return store.withLock('emails', async () => {
       if (await store.findUserByEmail(email)) return send(res, 409, { error: 'There is already an account with this email. Log in instead.' })
       const id = store.newId()
       if (!(await store.useInvite(inv.token, id))) return send(res, 410, { error: 'This invite was just used. Ask for a new link.' })
       const now = new Date().toISOString()
-      const first = { role: 'assistant', content: coach.FIRST_QUESTION.replace(/^Thanks!/, `Thanks, ${name}!`), ts: now }
-      const user = { id, label: inv.label, created_at: now, account: { email, name, password_hash: hash, sv: 0 }, profile: coach.newProfile(name, now), turns: [first], log: [first], summary: '', stats: { messages: 0, input_tokens: 0, output_tokens: 0 } }
+      const first = { role: 'assistant', content: quiz.firstMessage(name, answers), ts: now }
+      const user = { id, label: inv.label, created_at: now, account: { email, name, password_hash: hash, sv: 0 }, profile: quiz.applyQuiz(coach.newProfile(name, now), answers, now), turns: [first], log: [first], summary: '', stats: { messages: 0, input_tokens: 0, output_tokens: 0 } }
       await store.saveUser(user)
       return send(res, 200, { ok: true }, { 'set-cookie': [cookie(req, 'hc_session', sessionValue(user), 365), cookie(req, 'hc_invite', '', 0)] })
     })

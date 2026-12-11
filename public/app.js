@@ -1,7 +1,9 @@
 // Health Coach chat page. Talks to server.js: /api/me, /api/gate, /api/signup, /api/chat (SSE), /api/account/*.
 
+import { startQuiz, quizAnswers, quizGoal, clearQuiz } from './quiz.js'
+
 const $ = id => document.getElementById(id)
-const screens = ['loading', 'none', 'gate', 'signup', 'claim', 'reset', 'declined']
+const screens = ['loading', 'none', 'gate', 'quiz', 'signup', 'claim', 'reset', 'declined']
 const MAX_PDF = 10 * 1024 * 1024
 const MAX_IMG_SIDE = 1568
 
@@ -172,6 +174,20 @@ function setLimit(limit, sent) {
   $('subtitle').textContent = left <= 10 ? `${left} message${left === 1 ? '' : 's'} left today` : 'Your AI coach · test version'
 }
 
+// ───────── onboarding quiz (after the age gate, before the account form) ─────────
+
+let quizDef = null
+function openQuiz(def, opts) {
+  quizDef = def
+  show('quiz')
+  startQuiz(def.quiz, def.goalWord, () => {
+    $('suGoal').textContent = quizGoal()
+    show('signup')
+    $('suName').focus()
+  }, opts)
+}
+$('suBack').addEventListener('click', () => openQuiz(quizDef, { toEnd: true }))
+
 // ───────── age gate ─────────
 
 document.addEventListener('click', async e => {
@@ -180,8 +196,8 @@ document.addEventListener('click', async e => {
   for (const x of document.querySelectorAll('[data-gate]')) x.disabled = true
   try {
     const r = await api('/api/gate', { answer: b.dataset.gate })
-    if (r.state === 'declined') show('declined')
-    else if (r.state === 'signup') { show('signup'); $('suName').focus() }
+    if (r.state === 'declined') { clearQuiz(); show('declined') }
+    else if (r.state === 'quiz') openQuiz(r)
     else await load()
   } catch (err) {
     alertBox(err.message)
@@ -400,7 +416,7 @@ $('logoutBtn').addEventListener('click', async () => {
 
 // ───────── account forms ─────────
 
-function wireForm(formId, errId, path, fields) {
+function wireForm(formId, errId, path, fields, after = () => {}) {
   $(formId).addEventListener('submit', async e => {
     e.preventDefault()
     const btn = $(formId).querySelector('button[type=submit]')
@@ -408,6 +424,7 @@ function wireForm(formId, errId, path, fields) {
     btn.disabled = true
     try {
       await api(path, fields())
+      after()
       await load()
     } catch (err) {
       $(errId).textContent = err.message
@@ -416,7 +433,7 @@ function wireForm(formId, errId, path, fields) {
     btn.disabled = false
   })
 }
-wireForm('signupForm', 'signupErr', '/api/signup', () => ({ adult: true, name: $('suName').value, email: $('suEmail').value, password: $('suPass').value }))
+wireForm('signupForm', 'signupErr', '/api/signup', () => ({ adult: true, name: $('suName').value, email: $('suEmail').value, password: $('suPass').value, quiz: quizAnswers() }), clearQuiz)
 wireForm('claimForm', 'claimErr', '/api/account/claim', () => ({ name: $('clName').value, email: $('clEmail').value, password: $('clPass').value }))
 wireForm('resetForm', 'resetErr', '/api/account/password', () => ({ new_password: $('rsPass').value }))
 $('resetSkip').addEventListener('click', async () => { await api('/api/account/skip-reset', {}).catch(() => {}); load() })

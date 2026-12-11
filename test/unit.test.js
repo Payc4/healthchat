@@ -64,3 +64,37 @@ test('dangling user turn is merged, roles still alternate', () => {
   assert.match(body.messages.at(-1).content.at(-1).text, /first try[\s\S]*second/)
   for (let i = 1; i < body.messages.length; i++) assert.notEqual(body.messages[i].role, body.messages[i - 1].role)
 })
+
+// ── onboarding quiz (lib/quiz.js) ──
+import * as quiz from '../lib/quiz.js'
+const allFirst = () => Object.fromEntries(quiz.QUIZ.filter(s => s.type === 'q').map(q => [q.id, q.kind === 'multi' ? [q.options[0]] : q.options[0]]))
+
+test('quiz: 16 questions; only real answers to every question are accepted', () => {
+  assert.equal(quiz.QUIZ.filter(s => s.type === 'q').length, 16)
+  assert.ok(quiz.cleanAnswers(allFirst()))
+  assert.equal(quiz.cleanAnswers({ ...allFirst(), goal: 'Become a wizard' }), null, 'unknown option')
+  const missing = allFirst(); delete missing.ready
+  assert.equal(quiz.cleanAnswers(missing), null, 'unanswered question')
+  assert.equal(quiz.cleanAnswers(null), null)
+  const extra = quiz.cleanAnswers({ ...allFirst(), using: ['Supplements', 'Nothing yet', '<script>'], injected: 'x' })
+  assert.deepEqual(extra.using, ['Supplements'], '"Nothing yet" dropped when something else is picked; junk dropped')
+  assert.equal(extra.injected, undefined)
+})
+
+test('quiz: answers fill the onboarding fields they cover, not the health question', () => {
+  const a = quiz.cleanAnswers({ ...allFirst(), goal: 'Weight & body composition', movement: 'Rarely', sleep: 'Poor most nights', using: ['Nothing yet'] })
+  const p = quiz.applyQuiz(coach.newProfile('Rūta', now), a, now)
+  assert.equal(p.goals.primary, 'Weight & body composition'); assert.equal(p.goals.category, 'weight_loss')
+  assert.equal(p.activity.baseline, 'sedentary'); assert.equal(p.sleep.pattern, 'Poor most nights')
+  assert.equal(p.meta.supplements_asked, true); assert.equal(p.meta.tracking_asked, true)
+  assert.equal(p.meta.constraints_asked, false)
+  assert.equal(p.onboarding_quiz.answers.length, 16)
+  assert.match(quiz.firstMessage('Rūta', a), /^Thanks, Rūta! .*body composition.*conditions, medications, injuries or allergies/)
+  // the coach sees the answers and is told not to ask them again; Q1 goal is no longer open
+  const { body } = coach.buildRequest({ profile: p, turns: [{ role: 'assistant', content: 'hi', ts: now }], summary: '' }, { text: 'none' }, new Date(now))
+  const ctx = body.system[1].text
+  assert.match(ctx, /answered the onboarding quiz/)
+  assert.match(ctx, /onboarding_quiz/)
+  assert.doesNotMatch(ctx, /Q1 goal/)
+  assert.match(ctx, /Q2 health constraints/)
+})

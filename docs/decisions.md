@@ -19,7 +19,11 @@ Decisions made while building, on top of the owner's settled decisions in `open_
 | Forgot password | No email yet: the admin's one-time login link also opens a 1-hour "set a new password" window | Avoids an email provider for the alpha; add SMTP later for self-service resets. |
 | Dashboard edits | People can remove items the coach saved (health notes, supplements, labs, meals, notes) and change goal and coaching style | Their data, their call. The eating-disorder flag is never shown or editable. |
 
+| Onboarding quiz (2026-12-11) | The owner's AYWA onboarding quiz (16 questions, wording verbatim) runs inside the invite flow: age gate → quiz → "Your plan is ready" account form → coach. Not public. | Answers stay in the browser until the account is created (nothing stored for people who stop, or for under-18s). They're saved as `profile.onboarding_quiz` and fill the onboarding fields they cover (goal, activity level, sleep, tracking, "no supplements"); the health-constraints question (Q2) is still asked first in chat. |
+
 ## Still needs the owner
+
+- **Onboarding quiz** (`lib/quiz.js`, 2026-12-11): (1) the coach now gets one extra context line telling it to use the quiz answers and not re-ask them, and its first message thanks the person and asks Q2 (health constraints) instead of Q1 — please confirm. (2) The quiz's second info screen says "Your coach checks in each day": proactive check-ins are out of scope for v1 (decision #7), so the coach won't do that yet. (3) Mapping used: goal → category (Weight & body composition → weight loss, Strength & fitness → performance, Longevity → longevity/mobility, the rest → general wellness); movement → activity level (Most days → moderate, A few times a week → light, Rarely/Almost never → sedentary).
 
 - **Landing page wording** (`public/landing.html`, 2026-11-16): now based on the owner's *AI Wellness Coach overview* PDF, for both users and partners. Per the owner, it uses the PDF's claims as written, including ones not built yet in this app: daily reminders and streaks, before-and-after views, and branded (white-label) versions. Proactive messages were out of scope for v1 (`open_questions.md`), so check these before the page goes to partners. Set `PARTNER_EMAIL` for the "Book a demo" button.
 
