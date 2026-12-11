@@ -1,6 +1,6 @@
 // End-to-end test with a fake Claude and a fake user. Run: node test/e2e.mjs
 import { spawn } from 'node:child_process'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -421,11 +421,115 @@ try {
   await kid2.reload(); await kid2.waitForSelector('#loginForm')
   step('says under 18 in chat → everything deleted')
 
+  // ── 30-lesson course ──
+  // The real lesson text is the owner's content and not in this repo: use a fake course with the same shape,
+  // or the real file with COURSE_FILE=/path/course.en.json.
+  const fakeLesson = n => ({
+    number: n, block: Math.ceil(n / 5), blockTitle: `Fake block ${Math.ceil(n / 5)}`, title: `Fake lesson ${n}`, corePractice: 'fake practice',
+    safeguard: n === 1 ? 'Not medical advice. Fake safeguard line.' : null, capability: n === 1 ? 'fake devices' : null,
+    introduction: 'Fake intro.', teaching: 'Fake teaching.', advancedConcept: 'Fake deeper idea.',
+    listen: { script: 'Fake listen script.', audioUrl: null, checkQuestion: { question: 'Fake check?', answer: 'Fake check answer.' } },
+    quiz: [{ question: 'Fake Q1?', options: ['Wrong', 'Right'], correctIndex: 1, feedbackCorrect: 'Yes fake.', feedbackIncorrect: 'No fake.' },
+      { question: 'Fake Q2?', options: ['Right', 'Wrong', 'Wrong too'], correctIndex: 0, feedbackCorrect: 'Yes 2.', feedbackIncorrect: 'No 2.' }],
+    practice: { prompt: 'Write a fake goal.', weakExample: 'Be fit.', weakWhy: 'Vague.', strongExample: 'Walk 20 min.', modelAnswer: 'Fake model answer.', feedback: 'Fake feedback.' },
+    speak: { script: 'Say fake words.', repeatCount: 3, recordOptional: n === 1, recordNote: 'stored, and replayed in Lesson 30' },
+    lessonWrapUp: { action24h: 'Do a fake thing.', takeaways: ['One', 'Two', 'Three'], note: null },
+    achievement: { badgeName: `Fake badge ${n}`, lessonNumber: n, totalLessons: 30, streakDay: n, milestone: null, certificateOnFinal: n === 30 },
+  })
+  const courseJson = process.env.COURSE_FILE ? await readFile(process.env.COURSE_FILE, 'utf8') : JSON.stringify({ version: 'fake', lessons: Array.from({ length: 30 }, (_, i) => fakeLesson(i + 1)) })
+  const cr = await (await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })).newPage()
+  cr.on('pageerror', e => errors.push('course: ' + e.message)); cr.on('dialog', d => d.accept())
+  await cr.goto(await invite('Fake tester E')); await signUp(cr, 'Cora', 'cora@example.com')
+  assert.equal(await cr.locator('#courseBtn:not([hidden])').count(), 1, 'course button in the chat header')
+  await cr.goto(BASE + '/course'); await cr.waitForSelector('#msg:not([hidden])')
+  assert.match(await cr.textContent('#msgText'), /aren’t available yet/)
+  await admin.reload(); await admin.waitForSelector('#main:not([hidden])')
+  assert.match(await admin.textContent('#courseStatus'), /No lessons uploaded/)
+  await admin.setInputFiles('#courseFile', { name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"lessons":[]}') })
+  await admin.click('#courseForm button'); await admin.waitForSelector('.toast:has-text("can’t be used")')
+  await admin.setInputFiles('#courseFile', { name: 'course.en.json', mimeType: 'application/json', buffer: Buffer.from(courseJson) })
+  await admin.click('#courseForm button'); await admin.waitForFunction(() => /30 lessons live/.test(document.querySelector('#courseStatus').textContent))
+  const anon = await fetch(BASE + '/api/course/lesson/1'); assert.equal(anon.status, 401)
+  step('course: admin uploads lessons (bad file refused), logged-out users get nothing')
+
+  await cr.goto(BASE + '/course'); await cr.waitForSelector('#home:not([hidden])')
+  assert.equal(await cr.textContent('#hDone'), '0')
+  assert.equal(await cr.locator('.crs-list li.open').count(), 1)
+  assert.equal(await cr.locator('.crs-list li.locked').count(), 29)
+  await cr.screenshot({ path: join(SHOTS, '7-course-home.png'), fullPage: true })
+  await cr.click('#hNext a.btn'); await cr.waitForSelector('#player:not([hidden])')
+  const L1 = JSON.parse(courseJson).lessons[0]
+  const pnext = async () => { await cr.click('#pNext'); await cr.waitForTimeout(60) }
+  assert.equal(await cr.textContent('#pCount'), '1/9')
+  if (L1.safeguard) assert.equal(await cr.locator('.crs-safe').count(), 1, 'safeguard note shown')
+  await pnext() // → teach
+  await pnext() // → listen
+  await cr.click('#reveal'); assert.equal(await cr.isVisible('#ans'), true)
+  await pnext() // → quiz
+  assert.equal(await cr.isDisabled('#pNext'), true, 'quiz must be answered')
+  for (const [qi, q] of L1.quiz.entries()) await cr.click(`[data-q="${qi}"][data-o="${(q.correctIndex + 1) % q.options.length}"]`)
+  assert.equal(await cr.locator('.crs-fb.no').count(), L1.quiz.length)
+  await cr.screenshot({ path: join(SHOTS, '8-course-quiz.png') })
+  await pnext() // → write
+  assert.equal(await cr.isDisabled('#pNext'), true)
+  await cr.fill('#ansText', 'Fake goal: steady energy for my kids. Baseline: crash at 4pm.')
+  await cr.click('#pNext'); await cr.waitForSelector('#model:not([hidden])')
+  await pnext() // → speak
+  for (let i = 0; i < L1.speak.repeatCount; i++) await cr.click('#said')
+  assert.match(await cr.textContent('#said'), /✓/)
+  if (L1.speak.recordOptional) {
+    assert.match(await cr.textContent('.crs-rec'), /deleted if you delete your account/)
+    // Headless Chromium has no microphone: upload a fake clip the way the recorder does.
+    const st = await cr.evaluate(async () => (await fetch('/api/course/recording/1', { method: 'POST', headers: { 'x-requested-with': 'fetch', 'content-type': 'audio/webm' }, body: new Blob([new Uint8Array(4000)], { type: 'audio/webm' }) })).status)
+    assert.equal(st, 200)
+    const big = await cr.evaluate(async () => (await fetch('/api/course/recording/1', { method: 'POST', headers: { 'x-requested-with': 'fetch', 'content-type': 'audio/webm' }, body: new Uint8Array(3 * 1024 * 1024) })).status)
+    assert.equal(big, 413, 'recording size cap')
+    const other = await cr.evaluate(async () => (await fetch('/api/course/recording/2', { method: 'POST', headers: { 'x-requested-with': 'fetch', 'content-type': 'audio/webm' }, body: new Uint8Array(4000) })).status)
+    assert.equal(other, 400, 'only lessons with a recording step')
+  }
+  await cr.screenshot({ path: join(SHOTS, '9-course-speak.png') })
+  await pnext() // → advanced
+  await pnext() // → today
+  if (L1.capability) assert.match(await cr.textContent('.crs-cap'), /Show your coach/)
+  await cr.click('#pNext'); await cr.waitForSelector('.crs-badge')
+  assert.match(await cr.textContent('.crs-badge'), new RegExp(L1.achievement.badgeName))
+  assert.match(await cr.textContent('.crs-badge'), /1-day streak/)
+  await cr.screenshot({ path: join(SHOTS, '10-course-badge.png') })
+  u = await userBy('cora@example.com')
+  assert.ok(u.course.lessons[1].done_at)
+  assert.match(u.course.lessons[1].practice, /crash at 4pm/)
+  assert.equal(u.course.days.length, 1)
+  step('course: lesson 1 through all 9 screens; answer, quiz and badge saved')
+
+  await cr.goto(BASE + '/course/2'); await cr.waitForSelector('#msg:not([hidden])')
+  assert.match(await cr.textContent('#msgText'), /opens tomorrow/)
+  const early = await cr.evaluate(async () => (await fetch('/api/course/complete', { method: 'POST', headers: { 'x-requested-with': 'fetch', 'content-type': 'application/json' }, body: JSON.stringify({ n: 2 }) })).status)
+  assert.equal(early, 403, 'cannot finish tomorrow’s lesson today')
+  await cr.goto(BASE + '/course'); await cr.waitForSelector('#home:not([hidden])')
+  assert.match(await cr.textContent('#hNext'), /opens tomorrow/)
+  assert.equal(await cr.textContent('#hStreak'), '1')
+  step('course: one lesson a day (lesson 2 opens tomorrow)')
+
+  await cr.goto(BASE + '/app'); await cr.waitForSelector('#chat:not([hidden])')
+  await sayOn(cr, 'what was my goal again?')
+  coachReq = (await requests()).filter(r => r.stream).at(-1)
+  assert.match(coachReq.system[1].text, /# COURSE/)
+  assert.match(coachReq.system[1].text, /crash at 4pm/)
+  step('course: the coach reads the saved lesson answers')
+
+  if (L1.speak.recordOptional) {
+    const recDir = join(dataDir, 'recordings', u.id)
+    assert.ok(await stat(recDir).then(() => true, () => false))
+    await cr.evaluate(() => fetch('/api/me/delete', { method: 'POST', headers: { 'x-requested-with': 'fetch' } }))
+    assert.equal(await stat(recDir).then(() => true, () => false), false, 'recordings deleted with the account')
+    step('course: deleting the account deletes the voice recordings')
+  }
+
   // ── layout: no horizontal scroll at 390px ──
   const land = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage()
   await land.goto(BASE + '/')
   await page.goto(BASE + '/login')
-  for (const p of [ed, admin, land]) {
+  for (const p of [ed, admin, land, cr]) {
     const over = await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
     assert.equal(over, false, 'horizontal scroll')
   }

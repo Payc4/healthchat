@@ -43,10 +43,21 @@
         <p class="status" style="margin:10px 0 0">Each link works once. Send it privately. Only add testers once the owner approves.</p>
       </div>
 
+      <h2>Course lessons</h2>
+      <div class="panel">
+        <p class="status" id="courseStatus" style="margin:0 0 10px">Checking…</p>
+        <form class="inline" id="courseForm">
+          <label class="sr-only" for="courseFile">Course file (course.en.json)</label>
+          <input type="file" id="courseFile" accept="application/json,.json" required>
+          <button class="btn" type="submit">Upload lessons</button>
+        </form>
+        <p class="status" style="margin:10px 0 0">The lesson text is kept on the server, not in the public code. Uploading again replaces it; testers' answers and progress stay.</p>
+      </div>
+
       <h2>Testers</h2>
       <div class="panel scroll">
         <table>
-          <thead><tr><th>Tester</th><th>Started</th><th>Last message</th><th>Msgs</th><th>Tokens</th><th>Onboarded</th><th></th></tr></thead>
+          <thead><tr><th>Tester</th><th>Started</th><th>Last message</th><th>Msgs</th><th>Tokens</th><th>Onboarded</th><th>Lessons</th><th></th></tr></thead>
           <tbody id="users"></tbody>
         </table>
       </div>

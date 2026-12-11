@@ -98,3 +98,53 @@ test('quiz: answers fill the onboarding fields they cover, not the health questi
   assert.doesNotMatch(ctx, /Q1 goal/)
   assert.match(ctx, /Q2 health constraints/)
 })
+
+// ── 30-lesson course (lib/course.js) ──
+import * as course from '../lib/course.js'
+const fakeLesson = n => ({
+  number: n, block: Math.ceil(n / 5), blockTitle: 'B', title: `Fake ${n}`, corePractice: 'x', introduction: 'i', teaching: 't', advancedConcept: 'a',
+  listen: { script: 's', checkQuestion: { question: 'q', answer: 'a' } },
+  quiz: [{ question: 'q', options: ['a', 'b'], correctIndex: 1, feedbackCorrect: 'y', feedbackIncorrect: 'n' }],
+  practice: { prompt: 'p', weakExample: 'w', strongExample: 's', modelAnswer: 'm', feedback: 'f' },
+  speak: { script: 's', repeatCount: 1, recordOptional: n === 1 }, lessonWrapUp: { action24h: 'do', takeaways: ['a', 'b', 'c'] },
+  achievement: { badgeName: 'B' + n },
+})
+
+test('course: validate accepts 30 complete lessons and names what is missing', () => {
+  const c = { lessons: Array.from({ length: 30 }, (_, i) => fakeLesson(i + 1)) }
+  assert.deepEqual(course.validate(c), [])
+  delete c.lessons[4].practice.modelAnswer
+  c.lessons[9].quiz[0].correctIndex = 5
+  const bad = course.validate(c)
+  assert.ok(bad.some(b => b.includes('Lesson 5') && b.includes('modelAnswer')))
+  assert.ok(bad.some(b => b.includes('Lesson 10')))
+  assert.ok(course.validate({ lessons: [] }).length > 0)
+  assert.ok(course.validate(null).length > 0)
+})
+
+test('course: one new lesson per calendar day, streak counts consecutive days', () => {
+  const c = { lessons: { 1: { done_at: 'x', day: '2026-12-10' } }, days: ['2026-12-10'] }
+  assert.equal(course.status(c, 1, '2026-12-10'), 'done')
+  assert.equal(course.status(c, 2, '2026-12-10'), 'tomorrow')
+  assert.equal(course.status(c, 2, '2026-12-11'), 'open')
+  assert.equal(course.status(c, 3, '2026-12-11'), 'locked')
+  assert.equal(course.status(c, 3, '2026-12-11', true), 'open')
+  assert.equal(course.status(undefined, 1, '2026-12-11'), 'open')
+  assert.equal(course.streak(['2026-12-09', '2026-12-10'], '2026-12-11'), 2) // today not done yet
+  assert.equal(course.streak(['2026-12-09', '2026-12-10', '2026-12-11'], '2026-12-11'), 3)
+  assert.equal(course.streak(['2026-12-08', '2026-12-10'], '2026-12-12'), 0)
+  assert.equal(course.localDay(new Date('2026-12-11T23:30:00Z'), -120), '2026-12-12') // UTC+2 browser
+  assert.equal(course.localDay(new Date('2026-12-11T01:00:00Z'), 300), '2026-12-10') // UTC-5 browser
+})
+
+test('course: the coach sees saved Write answers and progress', () => {
+  assert.equal(course.coachBlock(undefined, '2026-12-11'), '')
+  const c = { lessons: { 1: { title: 'You Already Started', core: 'goal', practice: 'Energy for my kids. Baseline: crash at 4pm.', done_at: 'x', day: '2026-12-11' } }, days: ['2026-12-11'] }
+  const b = course.coachBlock(c, '2026-12-11')
+  assert.match(b, /1 of 30 lessons finished/)
+  assert.match(b, /Lesson 1 "You Already Started"/)
+  assert.match(b, /crash at 4pm/)
+  const u = { profile: coach.newProfile(null, now), turns: [], summary: '', course: c }
+  const { body } = coach.buildRequest(u, { text: 'hi' }, new Date(now))
+  assert.match(JSON.stringify(body.system), /# COURSE/)
+})

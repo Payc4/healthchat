@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#1f6f5c">
+  <title>30-day course · Health Coach</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/course.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <a class="mark" href="/app" aria-label="Back to your coach"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg></a>
+      <h1>30-day course<small id="sub">One short lesson a day</small></h1>
+      <a class="btn btn-small btn-ghost" href="/app">Back to chat</a>
+    </header>
+
+    <main class="screen" id="loading"><p class="disclaimer">Loading…</p></main>
+
+    <main class="screen" id="msg" hidden>
+      <div class="card"><h2 id="msgTitle"></h2><p id="msgText"></p><a class="btn" href="/course" id="msgBtn">See all lessons</a></div>
+    </main>
+
+    <!-- overview -->
+    <main class="dash crs-home" id="home" hidden>
+      <div class="stats">
+        <div class="stat"><b id="hDone">–</b><span>of 30 lessons</span></div>
+        <div class="stat"><b id="hStreak">–</b><span>day streak</span></div>
+      </div>
+      <div class="panel2 crs-next" id="hNext"></div>
+      <div id="hList"></div>
+    </main>
+
+    <!-- lesson player: 9 screens -->
+    <main class="screen quiz" id="player" hidden>
+      <div class="qz">
+        <div class="qz-top">
+          <button type="button" class="qz-back" id="pBack" aria-label="Back">←</button>
+          <div class="qz-bar"><i id="pBar"></i></div>
+          <span class="qz-count" id="pCount"></span>
+        </div>
+        <div class="qz-main" id="pMain"><section class="qz-body" id="pBody" aria-live="polite"></section></div>
+        <div class="qz-foot"><p class="form-error" id="pErr" role="alert" hidden></p><button type="button" class="btn" id="pNext">Continue</button></div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

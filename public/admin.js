@@ -43,6 +43,9 @@ async function refresh() {
   if (!s.aiReady) warn.push('<span class="pill off">ANTHROPIC_API_KEY missing</span>')
   if (!s.persistentSessions) warn.push('<span class="pill off">SESSION_SECRET missing — testers get logged out on restart</span>')
   $('status').innerHTML = `Model <code>${esc(s.model)}</code> · ${s.limit} messages per tester per day ${warn.join(' ')}`
+  $('courseStatus').innerHTML = s.course
+    ? `<span class="pill">${s.course.lessons} lessons live</span> version ${esc(s.course.version || '—')}${s.course.unlockAll ? ' · <span class="pill off">review mode: all lessons open (COURSE_UNLOCK_ALL)</span>' : ' · one new lesson a day'}`
+    : '<span class="pill off">No lessons uploaded yet</span> — testers don’t see the course until you upload <code>course.en.json</code>.'
 
   $('users').innerHTML = s.users.length ? s.users.map(u => `
     <tr>
@@ -52,12 +55,13 @@ async function refresh() {
       <td>${u.messages}</td>
       <td>${u.tokens.toLocaleString()}</td>
       <td>${u.onboarded ? '<span class="pill">Yes</span>' : '<span class="pill off">Not yet</span>'}</td>
+      <td>${u.lessons_done || 0} / 30</td>
       <td><div class="acts">
         ${s.canReadChats ? `<button class="btn btn-small" data-chat="${esc(u.id)}">View chat</button>` : ''}
         <button class="btn btn-ghost btn-small" data-relink="${esc(u.id)}" title="One-time link that logs this tester in and lets them choose a new password (forgotten password, new phone)">Login link</button>
         <button class="btn btn-danger btn-small" data-deluser="${esc(u.id)}" data-name="${esc(u.name || u.label || 'this tester')}">Delete</button>
       </div></td>
-    </tr>`).join('') : '<tr><td colspan="7" class="status">No testers yet. Create an invite link above.</td></tr>'
+    </tr>`).join('') : '<tr><td colspan="8" class="status">No testers yet. Create an invite link above.</td></tr>'
 
   $('invites').innerHTML = s.invites.length ? s.invites.map(i => `
     <tr>
@@ -133,3 +137,21 @@ document.addEventListener('click', async e => {
 })
 
 refresh()
+
+// ───────── course lessons upload ─────────
+$('courseForm').addEventListener('submit', async e => {
+  e.preventDefault()
+  const f = $('courseFile').files[0]
+  if (!f) return
+  const btn = e.target.querySelector('button')
+  btn.disabled = true
+  try {
+    const res = await fetch('/api/admin/course', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'fetch' }, body: await f.text() })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || 'Upload failed.')
+    toast(`Uploaded: ${data.lessons} lessons`)
+    $('courseFile').value = ''
+    refresh()
+  } catch (err) { toast(err.message) }
+  btn.disabled = false
+})

@@ -22,6 +22,7 @@ Pages: `/` landing page · `/login` · `/app` the chat · `/profile` dashboard (
 | `DAILY_MESSAGE_LIMIT` | no | Messages per tester per day, default `60`. |
 | `PARTNER_EMAIL` | no | Email address for the landing page's **Book a demo** button in the "For partners" section. Without it the button is hidden. |
 | `ADMIN_READ_CHATS` | no | Admin can read each tester's chat and what the coach remembers (for debugging). On by default; set to `off` to hide chats. |
+| `COURSE_UNLOCK_ALL` | no | Set to `1` to open all 30 course lessons at once (for reviewing the copy). Normally one new lesson opens per day. |
 | `COACH_EFFORT` | no | How hard the coach thinks before replying: `low`, `medium` (default), `high`. Higher is slower and costs more. |
 | `APP_NAME` | no | Shown in the header, default `Health Coach`. |
 

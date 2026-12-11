@@ -7,7 +7,7 @@
 //      COACH_EFFORT (default medium), ADMIN_READ_CHATS (set to off to hide testers' chats from admin).
 
 import { createServer } from 'node:http'
-import { readFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { extname, join } from 'node:path'
 import * as store from './lib/store.js'
@@ -15,6 +15,7 @@ import * as claude from './lib/claude.js'
 import * as coach from './lib/coach.js'
 import * as auth from './lib/auth.js'
 import * as quiz from './lib/quiz.js'
+import * as course from './lib/course.js'
 
 const PORT = Number(process.env.PORT || 3000)
 const APP_NAME = process.env.APP_NAME || 'Health Coach'
@@ -31,6 +32,8 @@ const LOG_LIMIT = 400
 if (!process.env.SESSION_SECRET) console.warn('SESSION_SECRET is not set: everyone is logged out on every restart. Set it in Coolify.')
 if (!ADMIN_PASSWORD) console.warn('ADMIN_PASSWORD is not set: /admin is disabled.')
 const CAN_READ_CHATS = process.env.ADMIN_READ_CHATS !== 'off'
+// Review mode for the course: every lesson open at once (normally one new lesson a day).
+const COURSE_UNLOCK_ALL = process.env.COURSE_UNLOCK_ALL === '1'
 if (!claude.configured()) console.warn('ANTHROPIC_API_KEY is not set: the coach cannot reply.')
 
 await store.init()
@@ -151,7 +154,11 @@ async function handle(req, res) {
     return sendFile(res, 'profile.html')
   }
   if (path === '/admin') return sendFile(res, 'admin.html')
-  if (['/app.js', '/quiz.js', '/admin.js', '/login.js', '/profile.js', '/styles.css', '/favicon.svg', '/manifest.webmanifest'].includes(path)) return sendFile(res, path.slice(1))
+  if (path === '/course' || /^\/course\/\d{1,2}$/.test(path)) {
+    if (!(await sessionUser(req))) return redirect(res, '/login')
+    return sendFile(res, 'course.html')
+  }
+  if (['/app.js', '/quiz.js', '/course.js', '/admin.js', '/login.js', '/profile.js', '/styles.css', '/favicon.svg', '/manifest.webmanifest'].includes(path)) return sendFile(res, path.slice(1))
 
   if (!path.startsWith('/api/')) return send(res, 404, page('Page not found.'))
   if (req.method === 'POST' && !sameOrigin(req)) return send(res, 403, { error: 'Forbidden.' })
@@ -235,6 +242,13 @@ async function handle(req, res) {
 
   if (path === '/api/chat' && req.method === 'POST') return chat(req, res)
 
+  if (path === '/api/course' || path.startsWith('/api/course/')) {
+    const user = await sessionUser(req)
+    if (!user) return send(res, 401, { error: 'Please log in again.' })
+    if (!user.account?.email) return send(res, 403, { error: 'Please set up your login first.' })
+    return courseApi(req, res, path, user)
+  }
+
   if (path === '/api/me/export' && req.method === 'GET') {
     const user = await sessionUser(req)
     if (!user) return send(res, 401, { error: 'Not signed in.' })
@@ -278,9 +292,11 @@ async function admin(req, res, action) {
       messages: u.stats?.messages || 0,
       tokens: (u.stats?.input_tokens || 0) + (u.stats?.output_tokens || 0),
       onboarded: Boolean(u.profile.goals.primary && u.profile.meta.constraints_asked),
+      lessons_done: Object.values(u.course?.lessons || {}).filter(l => l.done_at).length,
     }))
     const invites = (await store.listInvites()).slice().reverse().map(i => ({ ...i, url: `${base}/join/${i.token}` }))
-    return send(res, 200, { users, invites, model: claude.MODEL, aiReady: claude.configured(), limit: DAILY_LIMIT, persistentSessions: Boolean(process.env.SESSION_SECRET), canReadChats: CAN_READ_CHATS })
+    const c = await course.content()
+    return send(res, 200, { users, invites, model: claude.MODEL, aiReady: claude.configured(), limit: DAILY_LIMIT, persistentSessions: Boolean(process.env.SESSION_SECRET), canReadChats: CAN_READ_CHATS, course: c ? { lessons: c.lessons.length, version: c.version || null, unlockAll: COURSE_UNLOCK_ALL } : null })
   }
   // Read one tester's chat and what the coach remembers (for debugging). Off with ADMIN_READ_CHATS=off.
   if (action === 'chat' && req.method === 'GET') {
@@ -299,6 +315,16 @@ async function admin(req, res, action) {
     })
   }
   if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed.' })
+  // The lesson text (owner's content) is uploaded here, not kept in the public repo.
+  if (action === 'course') {
+    let c
+    try { c = await readJson(req, 4 * 1024 * 1024) } catch (e) { return send(res, e.status || 400, { error: e.status === 413 ? 'That file is too large (max 4 MB).' : 'That is not a valid JSON file.' }) }
+    const bad = course.validate(c)
+    if (bad.length) return send(res, 400, { error: 'This course file can’t be used: ' + bad.join(' ') })
+    await course.saveContent(c)
+    console.log(`Course content uploaded: ${c.lessons.length} lessons, version ${c.version || '-'}`)
+    return send(res, 200, { ok: true, lessons: c.lessons.length, version: c.version || null })
+  }
   const body = await readJson(req)
   if (action === 'invite') {
     const inv = await store.createInvite(body.label || 'Tester')
@@ -445,6 +471,127 @@ async function account(req, res, path, user) {
   }
   return send(res, 404, { error: 'Not found.' })
 }
+
+// ───────────── course (AYWA 30 lessons) ─────────────
+
+async function readRaw(req, max) {
+  let size = 0
+  const chunks = []
+  for await (const c of req) {
+    size += c.length
+    if (size > max) throw Object.assign(new Error('That recording is too long.'), { status: 413 })
+    chunks.push(c)
+  }
+  return Buffer.concat(chunks)
+}
+
+async function courseApi(req, res, path, me) {
+  const url = new URL(req.url, 'http://x')
+  const c = await course.content()
+  if (!c) return send(res, 503, { error: 'The lessons aren’t available yet.' })
+  const tz = url.searchParams.get('tz')
+  const today = course.localDay(new Date(), tz)
+  const lessonOf = n => c.lessons[n - 1]
+
+  if (path === '/api/course' && req.method === 'GET') {
+    return send(res, 200, { name: me.account.name, ...course.overview(c, me.course, today, COURSE_UNLOCK_ALL) })
+  }
+
+  let m = path.match(/^\/api\/course\/lesson\/(\d{1,2})$/)
+  if (m && req.method === 'GET') {
+    const n = Number(m[1]), l = lessonOf(n)
+    if (!l) return send(res, 404, { error: 'No such lesson.' })
+    const st = course.status(me.course, n, today, COURSE_UNLOCK_ALL)
+    if (st === 'locked') return send(res, 403, { error: 'Finish the lessons before this one first.' })
+    if (st === 'tomorrow') return send(res, 403, { error: 'One lesson a day: this one opens tomorrow.', tomorrow: true })
+    const saved = me.course?.lessons?.[n] || {}
+    const first = me.course?.lessons?.[1] || {}
+    return send(res, 200, {
+      lesson: l, status: st, name: me.account.name,
+      saved: { practice: saved.practice || '', quiz: saved.quiz || null, recorded: Boolean(saved.recorded) },
+      // Lesson 30 closes the loop with what they wrote and recorded in Lesson 1.
+      lesson1: n === TOTAL_LAST ? { practice: first.practice || '', recorded: Boolean(first.recorded) } : null,
+      overview: { streak: course.streak(me.course?.days, today), doneCount: Object.values(me.course?.lessons || {}).filter(x => x.done_at).length },
+    })
+  }
+
+  m = path.match(/^\/api\/course\/recording\/(\d{1,2})$/)
+  if (m && req.method === 'GET') {
+    const n = Number(m[1])
+    if (!me.course?.lessons?.[n]?.recorded) return send(res, 404, { error: 'No recording.' })
+    const { ext, type } = me.course.lessons[n].recorded
+    try {
+      const buf = await readFile(course.recordingFile(me.id, n, ext))
+      res.writeHead(200, { 'content-type': type, 'content-length': buf.length, 'cache-control': 'private, no-store' })
+      return res.end(buf)
+    } catch { return send(res, 404, { error: 'No recording.' }) }
+  }
+
+  if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed.' })
+
+  m = path.match(/^\/api\/course\/recording\/(\d{1,2})$/)
+  if (m) {
+    const n = Number(m[1]), l = lessonOf(n)
+    if (!l?.speak?.recordOptional) return send(res, 400, { error: 'This lesson has no recording.' })
+    if (['locked', 'tomorrow'].includes(course.status(me.course, n, today, COURSE_UNLOCK_ALL))) return send(res, 403, { error: 'This lesson isn’t open yet.' })
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim()
+    const ext = course.AUDIO_TYPES[type]
+    if (!ext) return send(res, 400, { error: 'This browser’s recording format isn’t supported.' })
+    let buf
+    try { buf = await readRaw(req, course.MAX_RECORDING) } catch (e) { return send(res, e.status || 400, { error: e.message }) }
+    if (buf.length < 200) return send(res, 400, { error: 'That recording is empty.' })
+    return store.withLock(me.id, async () => {
+      const user = await store.getUser(me.id)
+      await course.saveRecording(user.id, n, ext, buf)
+      user.course ??= { lessons: {}, days: [] }
+      user.course.lessons[n] = { ...(user.course.lessons[n] || { title: l.title, core: l.corePractice || '' }), recorded: { ext, type, at: new Date().toISOString() } }
+      await store.saveUser(user)
+      return send(res, 200, { ok: true })
+    })
+  }
+
+  const body = await readJson(req)
+  const n = Number(body.n), l = lessonOf(n)
+  if (!l) return send(res, 404, { error: 'No such lesson.' })
+  if (['locked', 'tomorrow'].includes(course.status(me.course, n, today, COURSE_UNLOCK_ALL))) return send(res, 403, { error: 'This lesson isn’t open yet.' })
+
+  return store.withLock(me.id, async () => {
+    const user = await store.getUser(me.id)
+    user.course ??= { lessons: {}, days: [] }
+    const entry = user.course.lessons[n] ??= { title: l.title, core: l.corePractice || '' }
+
+    if (path === '/api/course/practice') {
+      const text = String(body.text || '').trim().slice(0, course.MAX_PRACTICE)
+      if (text.length < 3) return send(res, 400, { error: 'Write a sentence or two first.' })
+      entry.practice = text
+      entry.practice_at = new Date().toISOString()
+      await store.saveUser(user)
+      return send(res, 200, { ok: true })
+    }
+    if (path === '/api/course/recording/delete') {
+      if (entry.recorded) await rm(course.recordingFile(user.id, n, entry.recorded.ext), { force: true })
+      delete entry.recorded
+      await store.saveUser(user)
+      return send(res, 200, { ok: true })
+    }
+    if (path === '/api/course/complete') {
+      if (!entry.practice) return send(res, 400, { error: 'Write your answer on the Write screen first — it’s the part your coach keeps.' })
+      if (Array.isArray(body.quiz)) entry.quiz = body.quiz.slice(0, 5).map(x => (Number.isInteger(x) ? x : null))
+      const first = !entry.done_at
+      if (first) {
+        entry.done_at = new Date().toISOString()
+        entry.day = today
+        if (!user.course.days.includes(today)) user.course.days.push(today)
+        user.course.days = user.course.days.slice(-400)
+      }
+      await store.saveUser(user)
+      const doneCount = Object.values(user.course.lessons).filter(x => x.done_at).length
+      return send(res, 200, { ok: true, first, streak: course.streak(user.course.days, today), doneCount, finished: doneCount === course.TOTAL })
+    }
+    return send(res, 404, { error: 'Not found.' })
+  })
+}
+const TOTAL_LAST = course.TOTAL
 
 // ───────────── chat ─────────────
 

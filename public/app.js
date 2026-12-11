@@ -32,6 +32,7 @@ function show(name) {
   $('composer').hidden = !chatting
   $('menuBtn').hidden = !chatting
   $('profileBtn').hidden = !chatting
+  $('courseBtn').hidden = !chatting
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))

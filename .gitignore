@@ -3,3 +3,6 @@ data/
 .env
 *.log
 test/.tmp/
+# 30-lesson course text (owner content): uploaded on /admin, never committed
+course.*.json
+course/
